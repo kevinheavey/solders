@@ -1,5 +1,5 @@
 from base64 import b64decode
-from json import dumps
+from json import dumps, loads
 from pathlib import Path
 from typing import Dict, List, Union
 
@@ -145,6 +145,7 @@ from solders.transaction import VersionedTransaction
 from solders.transaction_status import (
     InstructionErrorCustom,
     InstructionErrorFieldless,
+    InstructionErrorType,
     ParsedInstruction,
     Reward,
     RewardType,
@@ -2612,6 +2613,49 @@ def test_signature_notification() -> None:
     result = parsed.result
     assert isinstance(result, SignatureNotificationResult)
     assert isinstance(result.value, RpcSignatureResponse)
+
+
+def test_signature_notification_custom_program_error() -> None:
+    raw = """{
+  "jsonrpc": "2.0",
+  "method": "signatureNotification",
+  "params": {
+    "result": {
+      "context": {
+        "slot": 5207624
+      },
+      "value": {
+        "err": {"InstructionError": [2, {"Custom": 6001}]}
+      }
+    },
+    "subscription": 24006
+  }
+}"""
+    parsed = parse_notification(raw)
+    assert isinstance(parsed, SignatureNotification)
+    err = TransactionErrorInstructionError(2, InstructionErrorCustom(6001))
+    assert parsed.result.value.err == err
+    assert loads(parsed.to_json())["result"] == loads(raw)["params"]["result"]
+    [ws_parsed] = parse_websocket_message(raw)
+    assert isinstance(ws_parsed, SignatureNotification)
+    assert ws_parsed.result.value.err == err
+
+
+@mark.parametrize(
+    ("err", "expected_json"),
+    [
+        (InstructionErrorCustom(6001), '[2,{"Custom":6001}]'),
+        (InstructionErrorFieldless.InvalidArgument, '[2,"InvalidArgument"]'),
+        (InstructionErrorFieldless.BorshIoError, '[2,"BorshIoError"]'),
+    ],
+)
+def test_instruction_error_serialization(
+    err: InstructionErrorType, expected_json: str
+) -> None:
+    error = TransactionErrorInstructionError(2, err)
+    assert error.to_json() == expected_json
+    assert TransactionErrorInstructionError.from_json(expected_json) == error
+    assert TransactionErrorInstructionError.from_bytes(bytes(error)) == error
 
 
 def test_signature_received_notification() -> None:

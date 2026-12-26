@@ -110,8 +110,9 @@ pub enum InstructionErrorFieldless {
     BorshIoError,
 }
 
+// Serialized as the original type, so that a custom error is `{"Custom": 1}`, as in RPC messages.
 #[derive(FromPyObject, Clone, PartialEq, Eq, Serialize, Deserialize, Debug, IntoPyObject)]
-#[serde(untagged)]
+#[serde(from = "InstructionErrorOriginal", into = "InstructionErrorOriginal")]
 pub enum InstructionErrorType {
     Fieldless(InstructionErrorFieldless),
     Tagged(InstructionErrorCustom),
