@@ -1,5 +1,5 @@
 from base64 import b64decode
-from json import dumps
+from json import dumps, loads
 from pathlib import Path
 from typing import Dict, List, Union
 
@@ -741,6 +741,40 @@ def test_get_health_additional_info() -> None:
     parsed = GetHealthResp.from_json(raw)
     assert isinstance(parsed, NodeUnhealthyMessage)
     assert parsed.data == NodeUnhealthy(42)
+
+
+@mark.parametrize(
+    "error",
+    [
+        # Surfpool, when a transaction fails signature verification.
+        {
+            "code": -32002,
+            "message": "Transaction verification failed for transaction 1111",
+        },
+        {"code": -32002, "message": "Preflight failed", "data": None},
+        {"code": -32005, "message": "Transaction rate limit exceeded"},
+        {"code": -32005, "message": "Rate limited", "data": "retry later"},
+        {"code": -32016, "message": "Minimum context slot has not been reached"},
+        {"code": -32600},
+    ],
+)
+def test_known_error_code_with_unexpected_body(error: Dict[str, Json]) -> None:
+    raw = dumps({"jsonrpc": "2.0", "error": error, "id": 1})
+    code = error["code"]
+    assert SendTransactionResp.from_json(raw) == code
+    parsed = parse_websocket_message(raw)[0]
+    assert isinstance(parsed, SubscriptionError)
+    assert parsed.error == code
+    assert parsed.id == 1
+
+
+@mark.parametrize("code", [429, -32005])
+def test_unrecognized_error_json_roundtrip(code: int) -> None:
+    raw = dumps({"jsonrpc": "2.0", "error": {"code": code}, "id": 1})
+    error = SubscriptionError.from_json(raw)
+    as_json = error.to_json()
+    assert loads(as_json) == loads(raw)
+    assert SubscriptionError.from_json(as_json) == error
 
 
 def test_get_highest_snapshot_slot() -> None:

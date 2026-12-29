@@ -8,7 +8,10 @@ use derive_more::{From, Into};
 use pyo3::exceptions::PyValueError;
 use pyo3::types::PyType;
 use pyo3::{prelude::*, IntoPyObject, IntoPyObjectExt, PyClass};
-use serde::{de::Error, Deserialize, Serialize, Serializer};
+use serde::{
+    de::{DeserializeOwned, Error},
+    Deserialize, Serialize, Serializer,
+};
 use serde_json::Value;
 use serde_with::{serde_as, DisplayFromStr, FromInto, OneOrMany, TryFromInto};
 use solana_account_decoder_client_types::UiAccount;
@@ -333,6 +336,16 @@ impl RPCError {
     fn py_from_json(raw: &str) -> PyResult<Self> {
         serde_json::from_str(raw).map_err(to_py_err)
     }
+
+    /// Parses the error object of a code we have a type for. Servers other than Agave
+    /// reuse these codes with a different body, so keep only the code if it doesn't fit.
+    fn from_known_code<T: DeserializeOwned>(
+        code: i64,
+        error: Value,
+        variant: fn(T) -> Self,
+    ) -> Self {
+        serde_json::from_value(error).map_or(Self::Unrecognized(code), variant)
+    }
 }
 
 impl<'de> serde::Deserialize<'de> for RPCError {
@@ -359,71 +372,58 @@ impl<'de> serde::Deserialize<'de> for RPCError {
                 Some(JSON_RPC_SERVER_ERROR_TRANSACTION_SIGNATURE_LEN_MISMATCH) => {
                     Self::Fieldless(RpcCustomErrorFieldless::TransactionSignatureLenMismatch)
                 }
-                Some(JSON_RPC_SERVER_ERROR_BLOCK_CLEANED_UP) => {
-                    Self::BlockCleanedUpMessage(BlockCleanedUpMessage::deserialize(value).unwrap())
+                Some(code @ JSON_RPC_SERVER_ERROR_BLOCK_CLEANED_UP) => {
+                    Self::from_known_code(code, value, Self::BlockCleanedUpMessage)
                 }
-                Some(JSON_RPC_SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE) => {
-                    Self::SendTransactionPreflightFailureMessage(
-                        SendTransactionPreflightFailureMessage::deserialize(value).unwrap(),
+                Some(code @ JSON_RPC_SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE) => {
+                    Self::from_known_code(code, value, Self::SendTransactionPreflightFailureMessage)
+                }
+                Some(code @ JSON_RPC_SERVER_ERROR_BLOCK_NOT_AVAILABLE) => {
+                    Self::from_known_code(code, value, Self::BlockNotAvailableMessage)
+                }
+                Some(code @ JSON_RPC_SERVER_ERROR_NODE_UNHEALTHY) => {
+                    Self::from_known_code(code, value, Self::NodeUnhealthyMessage)
+                }
+                Some(code @ JSON_RPC_SERVER_ERROR_TRANSACTION_PRECOMPILE_VERIFICATION_FAILURE) => {
+                    Self::from_known_code(
+                        code,
+                        value,
+                        Self::TransactionPrecompileVerificationFailureMessage,
                     )
                 }
-                Some(JSON_RPC_SERVER_ERROR_BLOCK_NOT_AVAILABLE) => Self::BlockNotAvailableMessage(
-                    BlockNotAvailableMessage::deserialize(value).unwrap(),
-                ),
-                Some(JSON_RPC_SERVER_ERROR_NODE_UNHEALTHY) => {
-                    Self::NodeUnhealthyMessage(NodeUnhealthyMessage::deserialize(value).unwrap())
+                Some(code @ JSON_RPC_SERVER_ERROR_SLOT_SKIPPED) => {
+                    Self::from_known_code(code, value, Self::SlotSkippedMessage)
                 }
-                Some(JSON_RPC_SERVER_ERROR_TRANSACTION_PRECOMPILE_VERIFICATION_FAILURE) => {
-                    Self::TransactionPrecompileVerificationFailureMessage(
-                        TransactionPrecompileVerificationFailureMessage::deserialize(value)
-                            .unwrap(),
-                    )
+                Some(code @ JSON_RPC_SERVER_ERROR_LONG_TERM_STORAGE_SLOT_SKIPPED) => {
+                    Self::from_known_code(code, value, Self::LongTermStorageSlotSkippedMessage)
                 }
-                Some(JSON_RPC_SERVER_ERROR_SLOT_SKIPPED) => {
-                    Self::SlotSkippedMessage(SlotSkippedMessage::deserialize(value).unwrap())
+                Some(code @ JSON_RPC_SERVER_ERROR_KEY_EXCLUDED_FROM_SECONDARY_INDEX) => {
+                    Self::from_known_code(code, value, Self::KeyExcludedFromSecondaryIndexMessage)
                 }
-                Some(JSON_RPC_SERVER_ERROR_LONG_TERM_STORAGE_SLOT_SKIPPED) => {
-                    Self::LongTermStorageSlotSkippedMessage(
-                        LongTermStorageSlotSkippedMessage::deserialize(value).unwrap(),
-                    )
+                Some(code @ JSON_RPC_SCAN_ERROR) => {
+                    Self::from_known_code(code, value, Self::ScanErrorMessage)
                 }
-                Some(JSON_RPC_SERVER_ERROR_KEY_EXCLUDED_FROM_SECONDARY_INDEX) => {
-                    Self::KeyExcludedFromSecondaryIndexMessage(
-                        KeyExcludedFromSecondaryIndexMessage::deserialize(value).unwrap(),
-                    )
+                Some(code @ JSON_RPC_SERVER_ERROR_BLOCK_STATUS_NOT_AVAILABLE_YET) => {
+                    Self::from_known_code(code, value, Self::BlockStatusNotAvailableYetMessage)
                 }
-                Some(JSON_RPC_SCAN_ERROR) => {
-                    Self::ScanErrorMessage(ScanErrorMessage::deserialize(value).unwrap())
+                Some(code @ JSON_RPC_SERVER_ERROR_MIN_CONTEXT_SLOT_NOT_REACHED) => {
+                    Self::from_known_code(code, value, Self::MinContextSlotNotReachedMessage)
                 }
-                Some(JSON_RPC_SERVER_ERROR_BLOCK_STATUS_NOT_AVAILABLE_YET) => {
-                    Self::BlockStatusNotAvailableYetMessage(
-                        BlockStatusNotAvailableYetMessage::deserialize(value).unwrap(),
-                    )
+                Some(code @ JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION) => {
+                    Self::from_known_code(code, value, Self::UnsupportedTransactionVersionMessage)
                 }
-                Some(JSON_RPC_SERVER_ERROR_MIN_CONTEXT_SLOT_NOT_REACHED) => {
-                    Self::MinContextSlotNotReachedMessage(
-                        MinContextSlotNotReachedMessage::deserialize(value).unwrap(),
-                    )
+                Some(code @ -32700) => Self::from_known_code(code, value, Self::ParseErrorMessage),
+                Some(code @ -32600) => {
+                    Self::from_known_code(code, value, Self::InvalidRequestMessage)
                 }
-                Some(JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION) => {
-                    Self::UnsupportedTransactionVersionMessage(
-                        UnsupportedTransactionVersionMessage::deserialize(value).unwrap(),
-                    )
+                Some(code @ -32601) => {
+                    Self::from_known_code(code, value, Self::MethodNotFoundMessage)
                 }
-                Some(-32700) => {
-                    Self::ParseErrorMessage(ParseErrorMessage::deserialize(value).unwrap())
+                Some(code @ -32602) => {
+                    Self::from_known_code(code, value, Self::InvalidParamsMessage)
                 }
-                Some(-32600) => {
-                    Self::InvalidRequestMessage(InvalidRequestMessage::deserialize(value).unwrap())
-                }
-                Some(-32601) => {
-                    Self::MethodNotFoundMessage(MethodNotFoundMessage::deserialize(value).unwrap())
-                }
-                Some(-32602) => {
-                    Self::InvalidParamsMessage(InvalidParamsMessage::deserialize(value).unwrap())
-                }
-                Some(-32603) => {
-                    Self::InternalErrorMessage(InternalErrorMessage::deserialize(value).unwrap())
+                Some(code @ -32603) => {
+                    Self::from_known_code(code, value, Self::InternalErrorMessage)
                 }
                 Some(num) => Self::Unrecognized(num),
                 type_ => return Err(D::Error::custom(format!("unsupported type {type_:?}"))),
@@ -460,7 +460,8 @@ impl Serialize for RPCError {
             MethodNotFoundMessage(&'a MethodNotFoundMessage),
             InvalidParamsMessage(&'a InvalidParamsMessage),
             InternalErrorMessage(&'a InternalErrorMessage),
-            Unrecognized(i64),
+            // Only the code is known. An integer can't be flattened, an empty struct can.
+            Unrecognized {},
         }
 
         #[derive(Serialize)]
@@ -562,7 +563,7 @@ impl Serialize for RPCError {
             },
             RPCError::Unrecognized(num) => RPCErrorWithCode {
                 t: *num,
-                err: RPCError_::Unrecognized(*num),
+                err: RPCError_::Unrecognized {},
             },
         };
         msg.serialize(serializer)
